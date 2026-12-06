@@ -1,0 +1,9 @@
+bin/
+dist/
+data/
+*.db
+*.db-wal
+*.db-shm
+*.exe
+*.out
+.env

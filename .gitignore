@@ -1,0 +1,31 @@
+# Binaries and build outputs
+*.exe
+*.dll
+*.so
+*.dylib
+bin/
+dist/
+taskflow-api/bin/
+taskflow-api/taskflow-api
+
+# Test and coverage artifacts
+*.test
+*.out
+coverage.out
+
+# Local SQLite databases
+*.db
+*.db-wal
+*.db-shm
+data/
+taskflow-api/data/
+
+# Environment files
+.env
+.env.local
+
+# IDE / OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

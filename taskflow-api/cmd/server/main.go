@@ -1,90 +1,70 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"log"
 	"net/http"
+	"os/signal"
+	"syscall"
+	"time"
+
 	"github.com/gin-gonic/gin"
+
+	"taskflow-api/internal/config"
+	"taskflow-api/internal/database"
+	"taskflow-api/internal/handler"
+	"taskflow-api/internal/repository"
+	"taskflow-api/internal/service"
+	"taskflow-api/migrations"
 )
 
-type Task struct {
-	ID int `json:"id"`
-	Title string `json:"title"`
-	Description string `json:"description"`
-	Status string `json:"status"`
-}
-
-var tasks = []Task{
-	{
-		ID: 1,
-		Title: "Learn GO",
-		Description: "Learn GO fundamentals",
-		Status: "pending",
-	},
-}
-
 func main() {
-	router := gin.Default()
+	cfg := config.Load()
+	gin.SetMode(cfg.GinMode)
 
-	api := router.Group("/api/v1")
-	{
-		api.GET("/health", healthCheck)
-		api.GET("/tasks", getTasks)
-		api.GET("/tasks/:id", getTaskByID)
-		api.POST("/tasks", createTask)
-		api.PUT("/tasks/:id", updateTask)
-		api.DELETE("/tasks/:id", deleteTask)
+	db, err := database.OpenSQLite(cfg.DBPath)
+	if err != nil {
+		log.Fatalf("failed to open database: %v", err)
 	}
-	router.Run(":8080")
-}
-
-func healthCheck(c *gin.Context) {
-	c.JSON(http.StatusOK, gin.H{
-		"status": "healthy",
-	})
-}
-
-func getTasks(c *gin.Context) {
-	c.JSON(http.StatusOK, tasks)
-}
-
-func getTaskByID(c *gin.Context) {
-	id := c.Param("id")
-
-	for _, task := range tasks {
-		if id == string(rune(task.ID+'0')) {
-			c.JSON(http.StatusOK, task)
-			return
+	defer func() {
+		if closeErr := db.Close(); closeErr != nil {
+			log.Printf("failed to close database: %v", closeErr)
 		}
-	}
-	c.JSON(http.StatusNotFound, gin.H{
-		"error": "Task not found",
-	})
-}
+	}()
 
-func createTask(c *gin.Context) {
-	var newTask Task
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
 
-	if err := c.ShouldBindJSON(&newTask); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error": err.Error(),
-		})
-		return
+	if err := database.RunMigrations(ctx, db, migrations.FS); err != nil {
+		log.Fatalf("failed to run migrations: %v", err)
 	}
 
-	newTask.ID = len(tasks) + 1
-	newTask.Status = "pending"
+	taskRepo := repository.NewSQLiteTaskRepository(db)
+	taskService := service.NewTaskService(taskRepo)
+	taskHandler := handler.NewTaskHandler(taskService, db)
+	router := handler.NewRouter(taskHandler, cfg.AllowedOrigins)
 
-	tasks = append(tasks, newTask)
-	c.JSON(http.StatusCreated, newTask)
-}
+	srv := &http.Server{
+		Addr:              ":" + cfg.Port,
+		Handler:           router,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
 
-func updateTask(c *gin.Context) {
-	c.JSON(http.StatusOK, gin.H{
-		"message": "update endpoint - coming next",
-	})
-}
+	go func() {
+		log.Printf("TaskFlow API listening on :%s (db=%s)", cfg.Port, cfg.DBPath)
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("server failed: %v", err)
+		}
+	}()
 
-func deleteTask(c *gin.Context) {
-	c.JSON(http.StatusOK, gin.H{
-		"message": "delete endpoint - coming next",
-	})
+	<-ctx.Done()
+	log.Println("shutting down server...")
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		log.Printf("graceful shutdown error: %v", err)
+	}
 }
